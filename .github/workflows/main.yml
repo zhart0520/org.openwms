@@ -1,0 +1,77 @@
+name: Deploy to Windows Host
+
+on:
+  push:
+    branches:
+      - main # 或者你需要的分支
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build with Maven
+        run: mvn clean package -DskipTests
+
+      # 由于 jar 包名字可能带版本号，这里把它重命名为一个固定名字方便后面操作
+      - name: Rename artifact
+        run: mv target/*.jar target/app.jar
+
+      # 上传 jar 包到 Windows 主机（使用 SCP）
+      - name: Upload jar to Windows
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.WINDOWS_HOST }}
+          username: ${{ secrets.WINDOWS_USER }}
+          password: ${{ secrets.WINDOWS_PASSWORD }} # 如果使用 SSH Key，则换成 key: ${{ secrets.WINDOWS_SSH_KEY }}
+          port: 22
+          source: "target/app.jar"
+          target: "C:/deploy/myapp/" # 远程 Windows 上的目标文件夹，请替换
+          # 注意：Windows 路径可能需要注意反斜杠，通常用 / 也能识别
+
+      # 通过 SSH 连到 Windows 执行停止、替换、启动服务
+      - name: Restart Windows Service
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.WINDOWS_HOST }}
+          username: ${{ secrets.WINDOWS_USER }}
+          password: ${{ secrets.WINDOWS_PASSWORD }} # 同上
+          port: 22
+          script_stop: true # 如果脚本报错则停止后续执行
+          # 关键：告诉 action 使用 PowerShell 执行命令
+          script: |
+            # 1. 停止远程 Windows 服务 (请替换为你的实际服务名称)
+            Write-Host "Stopping service..."
+            Stop-Service -Name "MySpringBootApp" -Force -ErrorAction SilentlyContinue
+            
+            # 2. 备份旧文件（可选，但建议保留）
+            if (Test-Path "C:\deploy\myapp\app.jar.bak") {
+                Remove-Item "C:\deploy\myapp\app.jar.bak" -Force
+            }
+            if (Test-Path "C:\deploy\myapp\app.jar") {
+                Rename-Item -Path "C:\deploy\myapp\app.jar" -NewName "app.jar.bak"
+            }
+
+            # 3. 将刚上传的 jar 移动到正式运行目录
+            # 注意：这里假设 SCP 上传到了 C:/deploy/myapp/target/app.jar
+            # 如果你的 target 路径和部署路径不同，请修改这里
+            if (Test-Path "C:\deploy\myapp\target\app.jar") {
+                Move-Item -Path "C:\deploy\myapp\target\app.jar" -Destination "C:\deploy\myapp\app.jar" -Force
+            }
+
+            # 4. 启动 Windows 服务
+            Write-Host "Starting service..."
+            Start-Service -Name "MySpringBootApp"
+            
+            # 检查服务状态
+            Get-Service -Name "MySpringBootApp"
